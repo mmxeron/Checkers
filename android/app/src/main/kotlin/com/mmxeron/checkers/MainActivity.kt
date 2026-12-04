@@ -1,4 +1,4 @@
-package com.offline.checkers.offline_checkers
+package com.mmxeron.checkers
 
 import io.flutter.embedding.android.FlutterActivity
 
