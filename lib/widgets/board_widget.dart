@@ -92,6 +92,10 @@ class BoardWidget extends StatelessWidget {
                                   controller.lastMove?.from == pos;
                               final bool isLastTo =
                                   controller.lastMove?.to == pos;
+                              final bool isHintFrom =
+                                  controller.hintMove?.from == pos;
+                              final bool isHintTo =
+                                  controller.hintMove?.to == pos;
                               final bool isCaptureTarget =
                                   capturableTargets.contains(pos);
 
@@ -99,7 +103,12 @@ class BoardWidget extends StatelessWidget {
                                   ? palette.darkSquare
                                   : palette.lightSquare;
 
-                              if (isSelected) {
+                              if (isHintFrom || isHintTo) {
+                                squareColor = Color.alphaBlend(
+                                  const Color(0xFF06B6D4).withValues(alpha: 0.42),
+                                  squareColor,
+                                );
+                              } else if (isSelected) {
                                 squareColor = Color.alphaBlend(
                                   const Color(0xFFFACC15).withValues(alpha: 0.32),
                                   squareColor,

@@ -17,18 +17,19 @@ $minor = [int]$Matches[2]
 $patch = [int]$Matches[3]
 $build = [int]$Matches[4]
 
-$oldVersion = "$major.$minor.$patch+$build"
+$oldVersion = "$major.$minor.$patch"
 
 if (-not $NoBump) {
     $patch += 1
     $build += 1
-    $newVersion = "$major.$minor.$patch+$build"
-    $updatedContent = $pubspecContent -replace '(?m)^version:\s*\d+\.\d+\.\d+\+\d+\s*$', "version: $newVersion"
+    $newSemver = "$major.$minor.$patch"
+    $newPubspecVersion = "$newSemver+$build"
+    $updatedContent = $pubspecContent -replace '(?m)^version:\s*\d+\.\d+\.\d+\+\d+\s*$', "version: $newPubspecVersion"
     Set-Content -Path $pubspecPath -Value $updatedContent -NoNewline
-    Write-Host "Version bumped: $oldVersion -> $newVersion" -ForegroundColor Green
+    Write-Host "Version bumped: v$oldVersion -> v$newSemver (Android versionCode: $build)" -ForegroundColor Green
 } else {
-    $newVersion = $oldVersion
-    Write-Host "Keeping current version: $newVersion" -ForegroundColor Yellow
+    $newSemver = $oldVersion
+    Write-Host "Keeping current version: v$newSemver (Android versionCode: $build)" -ForegroundColor Yellow
 }
 
 if (-not $SkipTests) {
@@ -46,11 +47,11 @@ if (-not (Test-Path $keyPropsPath)) {
     Write-Warning 'android/key.properties not found! Build will be signed with debug key (not accepted by Google Play Store).'
 }
 
-Write-Host "Building Android App Bundle (.aab) for v$newVersion..." -ForegroundColor Cyan
+Write-Host "Building Android App Bundle (.aab) for v$newSemver..." -ForegroundColor Cyan
 flutter build appbundle --release
 if ($LASTEXITCODE -ne 0) { throw 'flutter build appbundle failed.' }
 
-Write-Host "Building Android APK (.apk) for v$newVersion..." -ForegroundColor Cyan
+Write-Host "Building Android APK (.apk) for v$newSemver..." -ForegroundColor Cyan
 flutter build apk --release
 if ($LASTEXITCODE -ne 0) { throw 'flutter build apk failed.' }
 
@@ -60,13 +61,13 @@ New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 $aabSrc = Join-Path $PSScriptRoot '..\build\app\outputs\bundle\release\app-release.aab'
 $apkSrc = Join-Path $PSScriptRoot '..\build\app\outputs\flutter-apk\app-release.apk'
 
-$aabDest = Join-Path $distDir "checkers-v$newVersion.aab"
-$apkDest = Join-Path $distDir "checkers-v$newVersion.apk"
+$aabDest = Join-Path $distDir "checkers-v$newSemver.aab"
+$apkDest = Join-Path $distDir "checkers-v$newSemver.apk"
 
 Copy-Item -Path $aabSrc -Destination $aabDest -Force
 Copy-Item -Path $apkSrc -Destination $apkDest -Force
 
 Write-Host ''
-Write-Host "Release v$newVersion ready in dist/:" -ForegroundColor Green
+Write-Host "Release v$newSemver (versionCode $build) ready in dist/:" -ForegroundColor Green
 Write-Host "  AAB (Google Play): $aabDest"
 Write-Host "  APK (Direct Test): $apkDest"

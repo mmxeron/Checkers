@@ -4,21 +4,29 @@ import '../controllers/game_controller.dart';
 import '../models/difficulty.dart';
 import '../models/game_mode.dart';
 import '../models/player_color.dart';
+import '../models/rule_mode.dart';
+import '../services/settings_service.dart';
 import '../widgets/board_widget.dart';
 
 class GameScreen extends StatefulWidget {
   const GameScreen({
     super.key,
     required this.mode,
+    this.ruleMode = RuleMode.myanmar,
     this.difficulty = Difficulty.medium,
     this.initialBoardTheme = BoardTheme.warmWood,
     this.initialHapticsEnabled = true,
+    this.initialMissedCapturePenalty = false,
+    this.settingsService,
   });
 
   final GameMode mode;
+  final RuleMode ruleMode;
   final Difficulty difficulty;
   final BoardTheme initialBoardTheme;
   final bool initialHapticsEnabled;
+  final bool initialMissedCapturePenalty;
+  final SettingsService? settingsService;
 
   @override
   State<GameScreen> createState() => _GameScreenState();
@@ -33,9 +41,12 @@ class _GameScreenState extends State<GameScreen> {
     super.initState();
     _controller = GameController(
       mode: widget.mode,
+      ruleMode: widget.ruleMode,
       difficulty: widget.difficulty,
       boardTheme: widget.initialBoardTheme,
       hapticsEnabled: widget.initialHapticsEnabled,
+      missedCapturePenalty: widget.initialMissedCapturePenalty,
+      settingsService: widget.settingsService,
     );
     _controller.addListener(_handleControllerUpdate);
   }
@@ -86,9 +97,44 @@ class _GameScreenState extends State<GameScreen> {
     }
   }
 
+  Future<void> _confirmOfferDraw() async {
+    if (!_controller.canOfferDraw) return;
+
+    final String offeringPlayer = _controller.currentTurn.label;
+    final String opponentPlayer = _controller.currentTurn.opponent.label;
+
+    final bool? accepted = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: const Text('Draw Offered'),
+          content: Text(
+            '$offeringPlayer offers a draw. Does $opponentPlayer accept?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Decline'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Accept Draw'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (accepted == true && mounted) {
+      _controller.acceptDraw();
+    }
+  }
+
   Future<void> _showGameOverDialog() async {
     final GameStatus status = _controller.status;
     final bool isVsBot = _controller.mode == GameMode.vsBot;
+    final int drawMovesPerSide =
+        _controller.ruleMode == RuleMode.myanmar ? 25 : 40;
 
     final String title;
     final String subtitle;
@@ -99,7 +145,7 @@ class _GameScreenState extends State<GameScreen> {
       case GameStatus.redWon:
         title = isVsBot ? 'You Win!' : 'Red Wins!';
         subtitle = isVsBot
-            ? 'Great strategy against the ${_controller.difficulty.label} Bot.'
+            ? 'Great strategy against the ${_controller.difficulty.label} Bot in ${_controller.ruleMode.displayName}.'
             : 'Red has captured or blocked all Black pieces.';
         icon = Icons.emoji_events_rounded;
         accentColor = const Color(0xFFDC2626);
@@ -112,8 +158,9 @@ class _GameScreenState extends State<GameScreen> {
         accentColor = const Color(0xFF475569);
       case GameStatus.draw:
         title = 'Draw Game';
-        subtitle =
-            '40 consecutive moves occurred without a capture or regular piece advance.';
+        subtitle = isVsBot
+            ? '$drawMovesPerSide consecutive king-only moves occurred without a capture or regular piece advance.'
+            : 'The game ended in a draw.';
         icon = Icons.handshake_rounded;
         accentColor = const Color(0xFFF59E0B);
       case GameStatus.playing:
@@ -228,6 +275,7 @@ class _GameScreenState extends State<GameScreen> {
         final bool isVsBot = _controller.mode == GameMode.vsBot;
         final String modeTitle =
             isVsBot ? 'VS Bot (${_controller.difficulty.label})' : '2 Players';
+        final PendingPenalty? pendingPenalty = _controller.pendingPenalty;
 
         return Scaffold(
           appBar: AppBar(
@@ -236,11 +284,23 @@ class _GameScreenState extends State<GameScreen> {
               icon: const Icon(Icons.arrow_back_rounded),
               onPressed: () => Navigator.of(context).pop(),
             ),
-            title: Text(
-              modeTitle,
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  modeTitle,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                Text(
+                  _controller.ruleMode.displayName,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: colorScheme.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
             ),
             centerTitle: false,
             actions: [
@@ -273,12 +333,55 @@ class _GameScreenState extends State<GameScreen> {
           ),
           body: SafeArea(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 4, 14, 14),
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
               child: Column(
                 children: [
                   // Turn indicator banner
                   _TurnBanner(controller: _controller),
-                  const SizedBox(height: 10),
+
+                  // Optional missed-capture penalty prompt (2-player house rule)
+                  if (pendingPenalty != null) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colorScheme.errorContainer,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.warning_amber_rounded,
+                            size: 18,
+                            color: colorScheme.onErrorContainer,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '${pendingPenalty.offenderColor.label} missed a capture!',
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: colorScheme.onErrorContainer,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _controller.dismissMissedCapturePenalty,
+                            child: const Text('Ignore'),
+                          ),
+                          FilledButton.tonal(
+                            onPressed: _controller.claimMissedCapturePenalty,
+                            child: const Text('Remove'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+
+                  const SizedBox(height: 8),
 
                   // Top player strip (Black / Bot)
                   _PlayerStatusBar(
@@ -290,7 +393,7 @@ class _GameScreenState extends State<GameScreen> {
                         _controller.currentTurn == PlayerColor.black,
                     isThinking: _controller.isBotThinking,
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
 
                   // Responsive 8x8 Board
                   Expanded(
@@ -301,7 +404,7 @@ class _GameScreenState extends State<GameScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
 
                   // Bottom player strip (Red / Player 1)
                   _PlayerStatusBar(
@@ -315,17 +418,68 @@ class _GameScreenState extends State<GameScreen> {
                   ),
                   const SizedBox(height: 8),
 
+                  // Action bar: Undo, Hint, Offer Draw (2P)
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed:
+                            _controller.canUndo ? _controller.undoLastTurn : null,
+                        icon: const Icon(Icons.undo_rounded, size: 18),
+                        label: const Text('Undo'),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                        ),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _controller.canRequestHint
+                            ? _controller.requestHint
+                            : null,
+                        icon: const Icon(Icons.lightbulb_outline_rounded, size: 18),
+                        label: const Text('Hint'),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                        ),
+                      ),
+                      if (_controller.mode == GameMode.twoPlayers)
+                        OutlinedButton.icon(
+                          onPressed:
+                              _controller.canOfferDraw ? _confirmOfferDraw : null,
+                          icon: const Icon(Icons.handshake_outlined, size: 18),
+                          label: const Text('Draw'),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+
                   // Subtle contextual hint bar
                   SizedBox(
-                    height: 24,
+                    height: 20,
                     child: Center(
                       child: Text(
                         _buildStatusHint(),
                         style: theme.textTheme.bodySmall?.copyWith(
-                          color: _controller.isMandatoryCaptureActive
-                              ? colorScheme.primary
-                              : colorScheme.onSurfaceVariant,
-                          fontWeight: _controller.isMandatoryCaptureActive
+                          color: _controller.penaltyNotice != null
+                              ? colorScheme.error
+                              : _controller.isMandatoryCaptureActive
+                                  ? colorScheme.primary
+                                  : colorScheme.onSurfaceVariant,
+                          fontWeight: _controller.isMandatoryCaptureActive ||
+                                  _controller.penaltyNotice != null
                               ? FontWeight.w600
                               : FontWeight.normal,
                         ),
@@ -344,6 +498,9 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   String _buildStatusHint() {
+    if (_controller.penaltyNotice != null) {
+      return _controller.penaltyNotice!;
+    }
     if (_controller.status.isGameOver) {
       return 'Game finished — tap Restart to play another round.';
     }
@@ -354,7 +511,12 @@ class _GameScreenState extends State<GameScreen> {
       return 'Multi-jump! Continue capturing with the highlighted piece.';
     }
     if (_controller.isMandatoryCaptureActive) {
-      return 'Mandatory capture available — choose a highlighted jump.';
+      return _controller.ruleMode == RuleMode.myanmar
+          ? 'Maximum capture required — choose a highlighted jump.'
+          : 'Mandatory capture available — choose a highlighted jump.';
+    }
+    if (_controller.hintMove != null) {
+      return 'Suggested move highlighted in blue.';
     }
     if (_controller.selectedPosition != null) {
       return 'Tap a green or yellow dot to move.';
@@ -447,7 +609,9 @@ class _TurnBanner extends StatelessWidget {
                 borderRadius: BorderRadius.circular(999),
               ),
               child: Text(
-                'CAPTURE',
+                controller.ruleMode == RuleMode.myanmar
+                    ? 'MAX CAPTURE'
+                    : 'CAPTURE',
                 style: theme.textTheme.labelSmall?.copyWith(
                   color: colorScheme.onPrimaryContainer,
                   fontWeight: FontWeight.w800,
@@ -486,7 +650,7 @@ class _PlayerStatusBar extends StatelessWidget {
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 200),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
       decoration: BoxDecoration(
         color: isActive
             ? colorScheme.primaryContainer.withValues(alpha: 0.45)
@@ -502,8 +666,8 @@ class _PlayerStatusBar extends StatelessWidget {
       child: Row(
         children: [
           Container(
-            width: 24,
-            height: 24,
+            width: 22,
+            height: 22,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: isRed ? const Color(0xFFDC2626) : const Color(0xFF1E293B),

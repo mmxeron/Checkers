@@ -5,9 +5,11 @@ import '../models/move.dart';
 import '../models/piece.dart';
 import '../models/player_color.dart';
 import '../models/position.dart';
+import '../models/rule_mode.dart';
 import 'checkers_engine.dart';
 
-/// Checkers AI powered by Minimax with Alpha-Beta Pruning.
+/// Checkers AI powered by Minimax with Alpha-Beta Pruning, supporting both
+/// [RuleMode.myanmar] (flying kings, maximum capture) and [RuleMode.international].
 class MinimaxAI {
   MinimaxAI({Random? random}) : _random = random ?? Random();
 
@@ -15,19 +17,33 @@ class MinimaxAI {
 
   static const int _winScore = 100000;
   static const int _infinity = 1000000;
+  static const int _maxSearchNodes = 35000;
+
+  int _visitedNodes = 0;
+
+  static const List<(int, int)> _diagDirs = [
+    (-1, -1),
+    (-1, 1),
+    (1, -1),
+    (1, 1),
+  ];
 
   /// Selects the next move for [aiColor] given the current [board],
-  /// [difficulty], and optional [forcedJumpOrigin] when continuing a chain jump.
+  /// [difficulty], [ruleMode], and optional [forcedJumpOrigin] when continuing
+  /// a multi-jump chain.
   Move? chooseBestMove({
     required Board board,
     required PlayerColor aiColor,
     required Difficulty difficulty,
+    RuleMode ruleMode = RuleMode.international,
     Position? forcedJumpOrigin,
   }) {
+    _visitedNodes = 0;
     final List<Move> legalMoves = CheckersEngine.getLegalMoves(
       board,
       aiColor,
       forcedJumpOrigin: forcedJumpOrigin,
+      ruleMode: ruleMode,
     );
 
     if (legalMoves.isEmpty) return null;
@@ -43,7 +59,11 @@ class MinimaxAI {
     const int beta = _infinity;
 
     for (final Move move in orderedMoves) {
-      final MoveResult result = CheckersEngine.applyMove(board, move);
+      final MoveResult result = CheckersEngine.applyMove(
+        board,
+        move,
+        ruleMode: ruleMode,
+      );
 
       // Multi-jump state transition in the search tree:
       // If the jump chain continues, the same player (maximizer) keeps the
@@ -57,6 +77,7 @@ class MinimaxAI {
           beta: beta,
           isMaximizing: true,
           aiColor: aiColor,
+          ruleMode: ruleMode,
           forcedJumpOrigin: result.nextForcedJumpOrigin,
         );
       } else {
@@ -67,6 +88,7 @@ class MinimaxAI {
           beta: beta,
           isMaximizing: false,
           aiColor: aiColor,
+          ruleMode: ruleMode,
         );
       }
 
@@ -97,6 +119,7 @@ class MinimaxAI {
     required int beta,
     required bool isMaximizing,
     required PlayerColor aiColor,
+    required RuleMode ruleMode,
     Position? forcedJumpOrigin,
   }) {
     final PlayerColor activePlayer = isMaximizing ? aiColor : aiColor.opponent;
@@ -104,6 +127,7 @@ class MinimaxAI {
       board,
       activePlayer,
       forcedJumpOrigin: forcedJumpOrigin,
+      ruleMode: ruleMode,
     );
 
     // Terminal state: active player has no legal moves (loss for activePlayer).
@@ -112,9 +136,10 @@ class MinimaxAI {
       return isMaximizing ? -_winScore - depth : _winScore + depth;
     }
 
-    // Leaf node reached: evaluate static board heuristic.
-    if (depth <= 0) {
-      return evaluateBoard(board, aiColor);
+    // Leaf node or node budget reached: evaluate static board heuristic.
+    _visitedNodes++;
+    if (depth <= 0 || _visitedNodes >= _maxSearchNodes) {
+      return evaluateBoard(board, aiColor, ruleMode: ruleMode);
     }
 
     final List<Move> orderedMoves = _orderMoves(board, legalMoves, activePlayer);
@@ -122,7 +147,11 @@ class MinimaxAI {
     if (isMaximizing) {
       int maxEval = -_infinity;
       for (final Move move in orderedMoves) {
-        final MoveResult result = CheckersEngine.applyMove(board, move);
+        final MoveResult result = CheckersEngine.applyMove(
+          board,
+          move,
+          ruleMode: ruleMode,
+        );
         final int eval = result.mustContinueJump
             ? _minimax(
                 board: result.board,
@@ -131,6 +160,7 @@ class MinimaxAI {
                 beta: beta,
                 isMaximizing: true,
                 aiColor: aiColor,
+                ruleMode: ruleMode,
                 forcedJumpOrigin: result.nextForcedJumpOrigin,
               )
             : _minimax(
@@ -140,6 +170,7 @@ class MinimaxAI {
                 beta: beta,
                 isMaximizing: false,
                 aiColor: aiColor,
+                ruleMode: ruleMode,
               );
 
         if (eval > maxEval) maxEval = eval;
@@ -150,7 +181,11 @@ class MinimaxAI {
     } else {
       int minEval = _infinity;
       for (final Move move in orderedMoves) {
-        final MoveResult result = CheckersEngine.applyMove(board, move);
+        final MoveResult result = CheckersEngine.applyMove(
+          board,
+          move,
+          ruleMode: ruleMode,
+        );
         final int eval = result.mustContinueJump
             ? _minimax(
                 board: result.board,
@@ -159,6 +194,7 @@ class MinimaxAI {
                 beta: beta,
                 isMaximizing: false,
                 aiColor: aiColor,
+                ruleMode: ruleMode,
                 forcedJumpOrigin: result.nextForcedJumpOrigin,
               )
             : _minimax(
@@ -168,6 +204,7 @@ class MinimaxAI {
                 beta: beta,
                 isMaximizing: true,
                 aiColor: aiColor,
+                ruleMode: ruleMode,
               );
 
         if (eval < minEval) minEval = eval;
@@ -180,14 +217,24 @@ class MinimaxAI {
 
   /// Heuristic board evaluation from [aiColor]'s perspective.
   ///
-  /// Combines:
-  /// - Material value: Regular piece = 100, King = 175.
+  /// - Material value:
+  ///   - International: Regular piece = 100, King = 175.
+  ///   - Myanmar: Regular piece = 100, Flying King = 325 (reflecting long-range
+  ///     diagonal dominance).
   /// - Advancement bonus: Regular pieces earn up to +24 as they approach promotion.
   /// - Center control: Pieces occupying the central 4x4 region earn +10.
-  /// - Back-row defense: Regular pieces guarding the home back row earn +12 to
-  ///   delay opponent king promotions.
+  /// - Back-row defense: Regular pieces guarding the home back row earn +12.
   /// - Edge safety: Pieces along the left/right edges cannot be jumped (+6).
-  int evaluateBoard(Board board, PlayerColor aiColor) {
+  /// - Mobility (Myanmar mode): Flying kings gain +5 per unobstructed diagonal
+  ///   square and regular pieces gain +3 per open forward diagonal step.
+  int evaluateBoard(
+    Board board,
+    PlayerColor aiColor, {
+    RuleMode ruleMode = RuleMode.international,
+  }) {
+    final bool isMyanmar = ruleMode == RuleMode.myanmar;
+    final int kingBaseValue = isMyanmar ? 325 : 175;
+
     int score = 0;
     int aiPieces = 0;
     int opponentPieces = 0;
@@ -197,7 +244,7 @@ class MinimaxAI {
         final Piece? piece = board[row][col];
         if (piece == null) continue;
 
-        int pieceValue = piece.isKing ? 175 : 100;
+        int pieceValue = piece.isKing ? kingBaseValue : 100;
 
         // Advancement bonus for non-king pieces moving toward their king row.
         if (!piece.isKing) {
@@ -219,6 +266,39 @@ class MinimaxAI {
         // Side-wall pieces cannot be captured diagonally.
         if (col == 0 || col == CheckersEngine.boardSize - 1) {
           pieceValue += 6;
+        }
+
+        // Mobility evaluation for Myanmar flying-king dynamics.
+        if (isMyanmar) {
+          if (piece.isKing) {
+            int openSquares = 0;
+            for (final (dr, dc) in _diagDirs) {
+              int r = row + dr;
+              int c = col + dc;
+              while (r >= 0 &&
+                  r < CheckersEngine.boardSize &&
+                  c >= 0 &&
+                  c < CheckersEngine.boardSize &&
+                  board[r][c] == null) {
+                openSquares++;
+                r += dr;
+                c += dc;
+              }
+            }
+            pieceValue += openSquares * 5;
+          } else {
+            final int dr = piece.color.forwardRowDelta;
+            final int nextR = row + dr;
+            if (nextR >= 0 && nextR < CheckersEngine.boardSize) {
+              if (col - 1 >= 0 && board[nextR][col - 1] == null) {
+                pieceValue += 3;
+              }
+              if (col + 1 < CheckersEngine.boardSize &&
+                  board[nextR][col + 1] == null) {
+                pieceValue += 3;
+              }
+            }
+          }
         }
 
         if (piece.color == aiColor) {
